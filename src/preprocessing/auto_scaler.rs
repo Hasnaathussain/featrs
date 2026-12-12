@@ -238,13 +238,9 @@ impl Fit<DataFrame> for AutoScaler {
         // columns therefore come out grouped by scaler, with the remainder
         // last.
         //
-        // `PowerTransformer` is the only delegate that can reject the column the
-        // heuristic handed it: a right-skewed column whose power transform
-        // collapses to a constant fails its fit. Resolve each such column to the
-        // IQR-based scaler (still outlier-robust, which is why `Power` was
-        // chosen) and then to the z-score scaler. Resolving per column means one
-        // collapsing column neither fails the whole `fit` nor drags its healthy
-        // siblings off `PowerTransformer`.
+        // A heuristic Power choice can fail when its transform cannot be
+        // standardized. Try Robust and then Standard for that column so
+        // healthy siblings can keep using Power.
         //
         // A forced `ScalingStrategy` is left alone: the caller asked for that
         // scaler on every column, so the delegate's own rejection is reported
@@ -802,6 +798,36 @@ mod tests {
         let out = s.transform(df).unwrap();
         assert_eq!(out.height(), 5);
         assert!(f64_vals(&out, "x").iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn test_skewed_column_falls_back_when_power_statistics_overflow() {
+        let mut scaler = AutoScaler::new();
+        for magnitude in [1.0, 1e100] {
+            let df = one_col(
+                "x",
+                &[-magnitude, -magnitude, -magnitude, -magnitude, magnitude],
+            );
+            scaler.fit(df.clone()).unwrap();
+            assert_eq!(
+                scaler.chosen_name(),
+                Some("PowerTransformer"),
+                "magnitude {magnitude:e}"
+            );
+            let out = scaler.transform(df).unwrap();
+            assert!(f64_vals(&out, "x").iter().all(|v| v.is_finite()));
+        }
+
+        let large = one_col("x", &[-1e150, -1e150, -1e150, -1e150, 1e150]);
+        scaler.fit(large.clone()).unwrap();
+        let out = scaler.transform(large).unwrap();
+        assert_eq!(scaler.chosen_name(), Some("StandardScaler"));
+        let values = f64_vals(&out, "x");
+        let expected = [-0.5, -0.5, -0.5, -0.5, 2.0];
+        assert_eq!(values.len(), expected.len());
+        for (value, expected) in values.into_iter().zip(expected) {
+            assert_relative_eq!(value, expected, epsilon = 1e-12);
+        }
     }
 
     #[test]
