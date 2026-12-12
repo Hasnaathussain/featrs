@@ -361,14 +361,23 @@ fn choose_strategy(vals: &[f64], has_infinite: bool) -> ScalingStrategy {
         }
     }
 
-    let m3 = vals.iter().map(|v| (v - mean).powi(3)).sum::<f64>() / n;
-    let m4 = vals.iter().map(|v| (v - mean).powi(4)).sum::<f64>() / n;
-    let skew = m3 / variance.sqrt().powi(3);
+    // Standardize before raising to powers so the moments stay finite when
+    // raw third and fourth powers would overflow.
+    let std_dev = variance.sqrt();
+    let skew = vals
+        .iter()
+        .map(|v| ((v - mean) / std_dev).powi(3))
+        .sum::<f64>()
+        / n;
     if skew.is_finite() && skew.abs() > SKEW_THRESHOLD {
         return ScalingStrategy::Power;
     }
 
-    let kurtosis = m4 / (variance * variance);
+    let kurtosis = vals
+        .iter()
+        .map(|v| ((v - mean) / std_dev).powi(4))
+        .sum::<f64>()
+        / n;
     if kurtosis.is_finite() && kurtosis < FLAT_KURTOSIS && !has_infinite {
         return ScalingStrategy::MinMax;
     }
@@ -560,6 +569,22 @@ mod tests {
         let vals = f64_vals(&out, "x");
         assert_relative_eq!(vals[0], 0.0);
         assert_relative_eq!(vals[9], 1.0);
+    }
+
+    #[test]
+    fn test_flat_distribution_keeps_minmax_after_rescaling() {
+        for magnitude in [1.0, 1e100] {
+            let df = one_col("x", &[-magnitude, magnitude, -magnitude, magnitude]);
+            let mut scaler = AutoScaler::new();
+            scaler.fit(df.clone()).unwrap();
+            assert_eq!(
+                scaler.column_types().unwrap()[0].1,
+                ScalingStrategy::MinMax,
+                "strategy changed for magnitude {magnitude:e}"
+            );
+            let out = scaler.transform(df).unwrap();
+            assert_eq!(f64_vals(&out, "x"), vec![0.0, 1.0, 0.0, 1.0]);
+        }
     }
 
     #[test]
